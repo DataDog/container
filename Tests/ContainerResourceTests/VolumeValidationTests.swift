@@ -131,4 +131,52 @@ struct VolumeValidationTests {
             #expect(VolumeStorage.isValidVolumeName(name), "Common volume name pattern '\(name)' should be valid")
         }
     }
+
+    @Test("VolumeFormat default is ext4")
+    func testVolumeFormatDefault() {
+        #expect(VolumeFormat.default == .ext4)
+    }
+
+    @Test("VolumeFormat raw values match expected strings")
+    func testVolumeFormatRawValues() {
+        #expect(VolumeFormat.ext4.rawValue == "ext4")
+        #expect(VolumeFormat.btrfs.rawValue == "btrfs")
+    }
+
+    @Test("VolumeFormat initializes from valid raw values")
+    func testVolumeFormatFromRawValue() {
+        #expect(VolumeFormat(rawValue: "ext4") == .ext4)
+        #expect(VolumeFormat(rawValue: "btrfs") == .btrfs)
+        #expect(VolumeFormat(rawValue: "ntfs") == nil)
+        #expect(VolumeFormat(rawValue: "") == nil)
+        #expect(VolumeFormat(rawValue: "EXT4") == nil)
+    }
+
+    @Test("VolumeStorage format validation")
+    func testIsValidFormat() {
+        #expect(VolumeStorage.isValidFormat("ext4"))
+        #expect(VolumeStorage.isValidFormat("btrfs"))
+        #expect(!VolumeStorage.isValidFormat("ntfs"))
+        #expect(!VolumeStorage.isValidFormat(""))
+        #expect(!VolumeStorage.isValidFormat("zfs"))
+    }
+
+    @Test("Volume model uses format field correctly")
+    func testVolumeModelFormat() {
+        let ext4Vol = Volume(name: "test-ext4", format: "ext4", source: "/tmp/test.img")
+        #expect(ext4Vol.format == "ext4")
+
+        let btrfsVol = Volume(name: "test-btrfs", format: "btrfs", source: "/tmp/test.img")
+        #expect(btrfsVol.format == "btrfs")
+
+        let defaultVol = Volume(name: "test-default", source: "/tmp/test.img")
+        #expect(defaultVol.format == "ext4")
+    }
+
+    @Test("VolumeError unsupportedFormat provides correct description")
+    func testUnsupportedFormatError() {
+        let error = VolumeError.unsupportedFormat("btrfs")
+        #expect(error.errorDescription != nil)
+        #expect(error.errorDescription!.contains("btrfs"))
+    }
 }
