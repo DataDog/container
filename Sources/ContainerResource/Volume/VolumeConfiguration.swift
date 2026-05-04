@@ -106,6 +106,14 @@ extension VolumeConfiguration {
     }
 }
 
+/// Supported volume filesystem formats.
+public enum VolumeFormat: String, Sendable, Codable, CaseIterable {
+    case ext4
+    case btrfs
+
+    public static let `default`: VolumeFormat = .ext4
+}
+
 /// Error types for volume operations.
 public enum VolumeError: Error, LocalizedError {
     case volumeNotFound(String)
@@ -113,6 +121,7 @@ public enum VolumeError: Error, LocalizedError {
     case volumeInUse(String)
     case invalidVolumeName(String)
     case driverNotSupported(String)
+    case unsupportedFormat(String)
     case storageError(String)
 
     public var errorDescription: String? {
@@ -127,6 +136,8 @@ public enum VolumeError: Error, LocalizedError {
             return "invalid volume name '\(name)'"
         case .driverNotSupported(let driver):
             return "volume driver '\(driver)' is not supported"
+        case .unsupportedFormat(let format):
+            return "unsupported volume format '\(format)'"
         case .storageError(let message):
             return "storage error: \(message)"
         }
@@ -147,6 +158,10 @@ public struct VolumeStorage {
         } catch {
             return false
         }
+    }
+
+    public static func isValidFormat(_ format: String) -> Bool {
+        VolumeFormat(rawValue: format) != nil
     }
 
     /// Generates an anonymous volume name with UUID format
