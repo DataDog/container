@@ -286,10 +286,9 @@ public actor VolumesService {
         return EXT4.JournalConfig(size: size, defaultMode: mode)
     }
 
-    private func createVolumeImage(for name: String, sizeInBytes: UInt64 = VolumeStorage.defaultVolumeSizeBytes, journal: EXT4.JournalConfig? = nil) throws {
+    private func createEXT4Image(for name: String, sizeInBytes: UInt64, journal: EXT4.JournalConfig? = nil) throws {
         let blockPath = blockPath(for: name)
 
-        // Use the containerization library's EXT4 formatter
         let formatter = try EXT4.Formatter(
             FilePath(blockPath),
             blockSize: 4096,
@@ -298,6 +297,22 @@ public actor VolumesService {
         )
 
         try formatter.close()
+    }
+
+    private func createRawImage(for name: String, sizeInBytes: UInt64) throws {
+        let blockPath = blockPath(for: name)
+
+        // Create the image using the same approach as EXT4.Formatter:
+        // a real file with ftruncate to set the size. This ensures
+        // VZDiskImageStorageDeviceAttachment treats it as read-write.
+        let fm = FileManager.default
+        fm.createFile(atPath: blockPath, contents: nil, attributes: [
+            .posixPermissions: 0o644
+        ])
+
+        let fh = try FileHandle(forWritingTo: URL(fileURLWithPath: blockPath))
+        defer { try? fh.close() }
+        fh.truncateFile(atOffset: sizeInBytes)
     }
 
     private nonisolated func removeVolumeDirectory(for name: String) throws {
@@ -325,6 +340,11 @@ public actor VolumesService {
             throw VolumeError.volumeAlreadyExists(name)
         }
 
+        let formatString = driverOpts["format"] ?? VolumeFormat.default.rawValue
+        guard let volumeFormat = VolumeFormat(rawValue: formatString) else {
+            throw VolumeError.unsupportedFormat(formatString)
+        }
+
         try createVolumeDirectory(for: name)
 
         // Parse size from driver options (default 512GB)
@@ -337,12 +357,21 @@ public actor VolumesService {
 
         let journalConfig = try driverOpts["journal"].map { try Self.parseJournalConfig($0) }
 
-        try createVolumeImage(for: name, sizeInBytes: sizeInBytes, journal: journalConfig)
+        switch volumeFormat {
+        case .ext4:
+            try createEXT4Image(for: name, sizeInBytes: sizeInBytes, journal: journalConfig)
+        case .btrfs:
+            let btrfsMinSize: UInt64 = 128.mib()
+            guard sizeInBytes >= btrfsMinSize else {
+                throw VolumeError.storageError("BTRFS volumes require at minimum 128MiB")
+            }
+            try createRawImage(for: name, sizeInBytes: sizeInBytes)
+        }
 
         let volume = VolumeConfiguration(
             name: name,
             driver: driver,
-            format: "ext4",
+            format: formatString,
             source: blockPath(for: name),
             labels: labels,
             options: driverOpts,
