@@ -1051,6 +1051,23 @@ public actor RuntimeService {
                 searchDomains: dns.searchDomains, options: dns.options)
         }
 
+        // Opt into the eBPF-redirect / SOCKS5 host tunnel unless the operator
+        // disabled it. Defaults route 10/8 and 172.16/12 through the SOCKS5
+        // server expected on the vmnet gateway. Configurable via env so we
+        // don't have to surface a dedicated CLI knob to validate the design.
+        if Foundation.ProcessInfo.processInfo.environment["CONTAINER_HOST_TUNNEL"] != "0" {
+            let host =
+                Foundation.ProcessInfo.processInfo.environment["CONTAINER_HOST_TUNNEL_ADDR"]
+                ?? "192.168.64.1:1080"
+            let cidrs =
+                (Foundation.ProcessInfo.processInfo.environment["CONTAINER_HOST_TUNNEL_CIDRS"]
+                    ?? "10.0.0.0/8,172.16.0.0/12")
+                .split(separator: ",")
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            czConfig.hostTunnel = LinuxContainer.HostTunnel(host: host, cidrs: cidrs)
+        }
+
         try Self.configureInitialProcess(czConfig: &czConfig, config: config)
     }
 

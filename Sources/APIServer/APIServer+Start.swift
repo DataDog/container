@@ -17,6 +17,7 @@
 import ArgumentParser
 import ContainerAPIClient
 import ContainerAPIService
+import ContainerizationCTun
 import ContainerLog
 import ContainerPersistence
 import ContainerPlugin
@@ -148,6 +149,42 @@ extension APIServer {
                                 ]
                             )
                             try await dnsServer.run(host: Self.listenAddress, port: Self.localhostDNSPort)
+                            return .success(())
+                        } catch {
+                            return .failure(error)
+                        }
+                    }
+
+                    // start up SOCKS5 host tunnel for VPN egress
+                    group.addTask {
+                        guard Foundation.ProcessInfo.processInfo.environment["CONTAINER_HOST_TUNNEL"] != "0" else {
+                            log.info("host tunnel disabled (CONTAINER_HOST_TUNNEL=0)")
+                            return .success(())
+                        }
+                        // Derive the listen port from CONTAINER_HOST_TUNNEL_ADDR
+                        // (which is also used by the sandbox to tell the guest
+                        // where to connect). Bind to 0.0.0.0 because the vmnet
+                        // interface may not exist yet at API-server startup.
+                        let addr =
+                            Foundation.ProcessInfo.processInfo.environment["CONTAINER_HOST_TUNNEL_ADDR"]
+                            ?? "192.168.64.1:1080"
+                        let components = addr.split(separator: ":", maxSplits: 1)
+                        let bindPort = components.count > 1 ? Int(components[1]) ?? 1080 : 1080
+
+                        let server = SOCKS5Server(
+                            configuration: .init(bindHost: "0.0.0.0", bindPort: bindPort),
+                            logger: log
+                        )
+                        do {
+                            let channel = try await server.start()
+                            log.info(
+                                "starting SOCKS5 host tunnel server",
+                                metadata: [
+                                    "address": "\(channel.localAddress?.description ?? addr)"
+                                ]
+                            )
+                            try await channel.closeFuture.get()
+                            try await server.shutdown()
                             return .success(())
                         } catch {
                             return .failure(error)
