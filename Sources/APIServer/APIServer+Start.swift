@@ -176,14 +176,19 @@ extension APIServer {
                             logger: log
                         )
                         do {
-                            let channel = try await server.start()
-                            log.info(
-                                "starting SOCKS5 host tunnel server",
-                                metadata: [
-                                    "address": "\(channel.localAddress?.description ?? addr)"
-                                ]
-                            )
-                            try await channel.closeFuture.get()
+                            let channels = try await server.start()
+                            for ch in channels {
+                                log.info(
+                                    "starting SOCKS5 host tunnel server",
+                                    metadata: [
+                                        "address": "\(ch.localAddress?.description ?? addr)"
+                                    ]
+                                )
+                            }
+                            // Wait for all listener channels to close.
+                            for ch in channels {
+                                try await ch.closeFuture.get()
+                            }
                             try await server.shutdown()
                             return .success(())
                         } catch {
