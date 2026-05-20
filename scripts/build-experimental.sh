@@ -1,0 +1,133 @@
+#!/bin/bash
+# NOTE: Internal use only — do not include in upstream patches.
+#
+# Build script for the experimental container tooling with custom kernel,
+# init image, and installer package. Produces a self-contained directory
+# that can be distributed internally.
+#
+# Prerequisites:
+#   - The containerization repo checked out as a local SwiftPM edit
+#     dependency (swift package edit containerization --path ../containerization)
+#   - A working container system (needed to build the kernel and BPF objects
+#     inside a build container)
+
+set -euo pipefail
+
+# ---------------------------------------------------------------------------
+# Configuration — override these as needed
+# ---------------------------------------------------------------------------
+
+RELEASE_VERSION="${RELEASE_VERSION:-$(git describe --tags --always)}"
+BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-release}"
+
+# Paths — assumes the two repos are checked out side by side.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CONTAINER_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CONTAINERIZATION_ROOT="${CONTAINERIZATION_ROOT:-$(cd "${CONTAINER_ROOT}/../containerization" && pwd)}"
+
+OUTPUT_DIR="${CONTAINER_ROOT}/dist/${RELEASE_VERSION}"
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+log() {
+    echo "==> $*"
+}
+
+die() {
+    echo "ERROR: $*" >&2
+    exit 1
+}
+
+# ---------------------------------------------------------------------------
+# Preflight checks
+# ---------------------------------------------------------------------------
+
+[ -d "${CONTAINERIZATION_ROOT}" ] || die "containerization repo not found at ${CONTAINERIZATION_ROOT}"
+[ -f "${CONTAINER_ROOT}/Makefile" ] || die "not in the container repo root"
+command -v container >/dev/null 2>&1 || die "container CLI not found on PATH — install an upstream release first"
+
+# ---------------------------------------------------------------------------
+# Step 1: Build the custom kernel (runs inside a build container)
+# ---------------------------------------------------------------------------
+
+log "Building custom kernel..."
+make -C "${CONTAINERIZATION_ROOT}/kernel" all
+[ -f "${CONTAINERIZATION_ROOT}/kernel/vmlinux" ] || die "kernel build did not produce vmlinux"
+
+# ---------------------------------------------------------------------------
+# Step 2: Build the BPF object and ctun-agent
+# ---------------------------------------------------------------------------
+
+log "Compiling cgroup-connect BPF object..."
+make -C "${CONTAINERIZATION_ROOT}" ctun-bpf
+
+log "Building ctun-agent for linux/arm64..."
+make -C "${CONTAINERIZATION_ROOT}" ctun-agent
+
+# ---------------------------------------------------------------------------
+# Step 3: Build the init image (vminitd + ctun-agent + btrfs tools)
+# ---------------------------------------------------------------------------
+
+log "Building init image..."
+make -C "${CONTAINERIZATION_ROOT}" init
+[ -f "${CONTAINERIZATION_ROOT}/bin/cctl" ] || die "cctl not found after init build"
+
+VMINIT_REGISTRY="registry.ddbuild.io/dd-source/domains/workspaces/apple-containers/vminit"
+VMINIT_REF="${VMINIT_REGISTRY}:${RELEASE_VERSION}"
+
+log "Tagging and exporting init image as vminit:${RELEASE_VERSION}..."
+"${CONTAINERIZATION_ROOT}/bin/cctl" images tag vminit:latest "vminit:${RELEASE_VERSION}"
+"${CONTAINERIZATION_ROOT}/bin/cctl" images save -o /tmp/vminit-experimental.tar "vminit:${RELEASE_VERSION}"
+
+log "Pushing init image to ${VMINIT_REF}..."
+OCI_DIR=$(mktemp -d)
+tar xf /tmp/vminit-experimental.tar -C "${OCI_DIR}"
+crane push "${OCI_DIR}" "${VMINIT_REF}"
+rm -rf "${OCI_DIR}"
+
+# ---------------------------------------------------------------------------
+# Step 4: Build the container installer package
+# ---------------------------------------------------------------------------
+
+log "Building container installer package (${BUILD_CONFIGURATION}, version ${RELEASE_VERSION})..."
+# Force recompilation of CVersion so the RELEASE_VERSION define is picked up.
+# SwiftPM caches build commands (including -D flags) in build.db and won't
+# notice that the environment-driven cSettings changed. Removing the llbuild
+# database and the CVersion artifacts forces a fresh evaluation. The explicit
+# swift build before make ensures the binaries are up to date, since make's
+# $(shell swift build --show-bin-path) can trigger a stale rebuild.
+rm -f "${CONTAINER_ROOT}/.build/build.db"
+find "${CONTAINER_ROOT}/.build" -type d -name 'CVersion.build' -exec rm -rf {} + 2>/dev/null || true
+cd "${CONTAINER_ROOT}" && \
+    RELEASE_VERSION="${RELEASE_VERSION}" GIT_COMMIT="${GIT_COMMIT:-$(git rev-parse HEAD)}" \
+    /usr/bin/swift build -c "${BUILD_CONFIGURATION}"
+RELEASE_VERSION="${RELEASE_VERSION}" make -C "${CONTAINER_ROOT}" \
+    BUILD_CONFIGURATION="${BUILD_CONFIGURATION}" \
+    installer-pkg
+
+PKG_PATH="${CONTAINER_ROOT}/bin/${BUILD_CONFIGURATION}/container-installer-unsigned.pkg"
+[ -f "${PKG_PATH}" ] || die "installer package not found at ${PKG_PATH}"
+
+# ---------------------------------------------------------------------------
+# Step 5: Assemble the distribution directory
+# ---------------------------------------------------------------------------
+
+log "Assembling distribution at ${OUTPUT_DIR}..."
+rm -rf "${OUTPUT_DIR}"
+mkdir -p "${OUTPUT_DIR}"
+
+cp "${PKG_PATH}" "${OUTPUT_DIR}/container-${RELEASE_VERSION}.pkg"
+tar czf "${OUTPUT_DIR}/vmlinux-${RELEASE_VERSION}.tar.gz" -C "${CONTAINERIZATION_ROOT}/kernel" vmlinux
+cp /tmp/vminit-experimental.tar "${OUTPUT_DIR}/vminit.tar"
+rm -f /tmp/vminit-experimental.tar
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+
+log "Build complete. Distribution contents:"
+ls -lh "${OUTPUT_DIR}"
+echo ""
+log "To distribute: share the ${OUTPUT_DIR} directory."
