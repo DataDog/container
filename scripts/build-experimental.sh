@@ -14,11 +14,23 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
+# Options
+# ---------------------------------------------------------------------------
+
+PUBLISH=false
+for arg in "$@"; do
+    case "${arg}" in
+        --publish) PUBLISH=true ;;
+    esac
+done
+
+# ---------------------------------------------------------------------------
 # Configuration — override these as needed
 # ---------------------------------------------------------------------------
 
 RELEASE_VERSION="${RELEASE_VERSION:-$(git describe --tags --always)}"
 BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-release}"
+MASS_PATH="dd-source/domains/devex/workspaces/mock-acws/"
 
 # Paths — assumes the two repos are checked out side by side.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -118,10 +130,34 @@ log "Assembling distribution at ${OUTPUT_DIR}..."
 rm -rf "${OUTPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}"
 
-cp "${PKG_PATH}" "${OUTPUT_DIR}/container-${RELEASE_VERSION}.pkg"
-tar czf "${OUTPUT_DIR}/vmlinux-${RELEASE_VERSION}.tar.gz" -C "${CONTAINERIZATION_ROOT}/kernel" vmlinux
+cp "${PKG_PATH}" "${OUTPUT_DIR}/container.pkg"
+tar czf "${OUTPUT_DIR}/vmlinux.tar.gz" -C "${CONTAINERIZATION_ROOT}/kernel" vmlinux
 cp /tmp/vminit-experimental.tar "${OUTPUT_DIR}/vminit.tar"
 rm -f /tmp/vminit-experimental.tar
+
+# ---------------------------------------------------------------------------
+# Step 6: Publish artifacts to MASS (optional)
+# ---------------------------------------------------------------------------
+
+if [ "${PUBLISH}" = true ]; then
+    command -v adms >/dev/null 2>&1 || die "adms CLI not found on PATH — install with: dogbrew install adms"
+
+    log "Publishing artifacts to MASS at ${MASS_PATH} (version ${RELEASE_VERSION})..."
+
+    adms mass upload "${OUTPUT_DIR}/container.pkg" \
+        --path "${MASS_PATH}" \
+        --version "${RELEASE_VERSION}" \
+        --set-latest
+
+    adms mass upload "${OUTPUT_DIR}/vmlinux.tar.gz" \
+        --path "${MASS_PATH}" \
+        --version "${RELEASE_VERSION}" \
+        --set-latest
+
+    log "Artifacts published to MASS. Download via:"
+    log "  curl -L -H \"\$(ddtool auth token rapid-dependency-management-mass --datacenter us1.ddbuild.io --http-header)\" \\"
+    log "    \"https://mass-read.us1.ddbuild.io/internal/artifact/${MASS_PATH}latest/<filename>\""
+fi
 
 # ---------------------------------------------------------------------------
 # Summary
