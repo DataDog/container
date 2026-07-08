@@ -32,10 +32,14 @@ RELEASE_VERSION="${RELEASE_VERSION:-$(git describe --tags --always)}"
 BUILD_CONFIGURATION="${BUILD_CONFIGURATION:-release}"
 MASS_PATH="dd-source/domains/devex/workspaces/mock-acws/"
 
-# Paths — assumes the two repos are checked out side by side.
+# Paths — assumes repos are checked out side by side.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONTAINER_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CONTAINERIZATION_ROOT="${CONTAINERIZATION_ROOT:-$(cd "${CONTAINER_ROOT}/../containerization" && pwd)}"
+DD_CONTAINER_PLUGIN_ROOT="${DD_CONTAINER_PLUGIN_ROOT:-$(cd "${CONTAINER_ROOT}/../dd-container-network-plugin" && pwd)}"
+
+# Locate cargo — check PATH first, then the default rustup install location.
+CARGO="${CARGO:-$(command -v cargo 2>/dev/null || echo "${HOME}/.cargo/bin/cargo")}"
 
 OUTPUT_DIR="${CONTAINER_ROOT}/dist/${RELEASE_VERSION}"
 
@@ -57,8 +61,10 @@ die() {
 # ---------------------------------------------------------------------------
 
 [ -d "${CONTAINERIZATION_ROOT}" ] || die "containerization repo not found at ${CONTAINERIZATION_ROOT}"
+[ -d "${DD_CONTAINER_PLUGIN_ROOT}" ] || die "dd-container-network-plugin repo not found at ${DD_CONTAINER_PLUGIN_ROOT}"
 [ -f "${CONTAINER_ROOT}/Makefile" ] || die "not in the container repo root"
 command -v container >/dev/null 2>&1 || die "container CLI not found on PATH — install an upstream release first"
+[ -x "${CARGO}" ] || die "cargo not found — install Rust via rustup or set CARGO="
 
 # ---------------------------------------------------------------------------
 # Step 1: Build the custom kernel (runs inside a build container)
@@ -67,6 +73,17 @@ command -v container >/dev/null 2>&1 || die "container CLI not found on PATH —
 log "Building custom kernel..."
 make -C "${CONTAINERIZATION_ROOT}/kernel" all
 [ -f "${CONTAINERIZATION_ROOT}/kernel/vmlinux" ] || die "kernel build did not produce vmlinux"
+
+# ---------------------------------------------------------------------------
+# Step 2: Build the dd-container-network-plugin
+# ---------------------------------------------------------------------------
+
+log "Building dd-container-network-plugin..."
+"${CARGO}" build --release --manifest-path "${DD_CONTAINER_PLUGIN_ROOT}/Cargo.toml"
+
+PLUGIN_BIN_DIR="${DD_CONTAINER_PLUGIN_ROOT}/target/release"
+[ -f "${PLUGIN_BIN_DIR}/dd-container-network-plugin" ] || die "dd-container-network-plugin binary not found after build"
+[ -f "${PLUGIN_BIN_DIR}/dd-container-pf-helper" ] || die "dd-container-pf-helper binary not found after build"
 
 # ---------------------------------------------------------------------------
 # Step 3: Build the init image (vminitd + ctun-agent + btrfs tools)
@@ -125,6 +142,16 @@ tar czf "${OUTPUT_DIR}/vmlinux.tar.gz" -C "${CONTAINERIZATION_ROOT}/kernel" vmli
 cp /tmp/vminit-experimental.tar "${OUTPUT_DIR}/vminit.tar"
 rm -f /tmp/vminit-experimental.tar
 
+# Package the network plugin: bin/ + config.toml, mirroring the layout under
+# /usr/local/libexec/container/plugins/dd-container-network-plugin/
+PLUGIN_STAGING=$(mktemp -d)
+mkdir -p "${PLUGIN_STAGING}/bin"
+cp "${PLUGIN_BIN_DIR}/dd-container-network-plugin" "${PLUGIN_STAGING}/bin/"
+cp "${PLUGIN_BIN_DIR}/dd-container-pf-helper"      "${PLUGIN_STAGING}/bin/"
+cp "${DD_CONTAINER_PLUGIN_ROOT}/config.toml"        "${PLUGIN_STAGING}/"
+tar czf "${OUTPUT_DIR}/dd-container-network-plugin.tar.gz" -C "${PLUGIN_STAGING}" .
+rm -rf "${PLUGIN_STAGING}"
+
 # ---------------------------------------------------------------------------
 # Step 6: Publish artifacts to MASS (optional)
 # ---------------------------------------------------------------------------
@@ -140,6 +167,11 @@ if [ "${PUBLISH}" = true ]; then
         --set-latest
 
     adms mass upload "${OUTPUT_DIR}/vmlinux.tar.gz" \
+        --path "${MASS_PATH}" \
+        --version "${RELEASE_VERSION}" \
+        --set-latest
+
+    adms mass upload "${OUTPUT_DIR}/dd-container-network-plugin.tar.gz" \
         --path "${MASS_PATH}" \
         --version "${RELEASE_VERSION}" \
         --set-latest
