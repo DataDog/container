@@ -70,6 +70,9 @@ extension RuntimeLinuxHelper {
                 ]
                 if #available(macOS 26, *) {
                     interfaceStrategies[NetworkInterfaceKey(plugin: "container-network-vmnet", variant: "reserved")] = NonisolatedInterfaceStrategy(log: log)
+                    // dd-container-network-plugin uses ReservedVmnetNetwork (hostOnly mode) and
+                    // passes the same vmnet_network_ref additionalData, so the same strategy applies.
+                    interfaceStrategies[NetworkInterfaceKey(plugin: "dd-container-network-plugin", variant: "reserved")] = NonisolatedInterfaceStrategy(log: log)
                 }
 
                 log.info("configuring XPC server")
