@@ -79,7 +79,7 @@ make -C "${CONTAINERIZATION_ROOT}/kernel" all
 # ---------------------------------------------------------------------------
 
 log "Building dd-container-network-plugin..."
-"${CARGO}" build --release --manifest-path "${DD_CONTAINER_PLUGIN_ROOT}/Cargo.toml"
+RELEASE_VERSION="${RELEASE_VERSION}" "${CARGO}" build --release --manifest-path "${DD_CONTAINER_PLUGIN_ROOT}/Cargo.toml"
 
 PLUGIN_BIN_DIR="${DD_CONTAINER_PLUGIN_ROOT}/target/release"
 [ -f "${PLUGIN_BIN_DIR}/dd-container-network-plugin" ] || die "dd-container-network-plugin binary not found after build"
