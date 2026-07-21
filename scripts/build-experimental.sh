@@ -10,6 +10,8 @@
 #     dependency (swift package edit containerization --path ../containerization)
 #   - A working container system (needed to build the kernel and BPF objects
 #     inside a build container)
+#   - A dd-source checkout (default: ~/dd/dd-source) with Bazel available
+#     through the bzl wrapper, for building dd-container-network-plugin
 
 set -euo pipefail
 
@@ -36,10 +38,11 @@ MASS_PATH="dd-source/domains/devex/workspaces/mock-acws/"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONTAINER_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 CONTAINERIZATION_ROOT="${CONTAINERIZATION_ROOT:-$(cd "${CONTAINER_ROOT}/../containerization" && pwd)}"
-DD_CONTAINER_PLUGIN_ROOT="${DD_CONTAINER_PLUGIN_ROOT:-$(cd "${CONTAINER_ROOT}/../dd-container-network-plugin" && pwd)}"
+DD_SOURCE_ROOT="${DD_SOURCE_ROOT:-${HOME}/dd/dd-source}"
+DD_CONTAINER_PLUGIN_PKG="domains/devex/workspaces/apps/dd-container-network-plugin"
 
-# Locate cargo — check PATH first, then the default rustup install location.
-CARGO="${CARGO:-$(command -v cargo 2>/dev/null || echo "${HOME}/.cargo/bin/cargo")}"
+# Locate the bzl wrapper — the repo's Bazel builds must go through it, not bazel directly.
+BZL="${BZL:-$(command -v bzl 2>/dev/null || echo "${HOME}/bin/bzl")}"
 
 OUTPUT_DIR="${CONTAINER_ROOT}/dist/${RELEASE_VERSION}"
 
@@ -61,10 +64,10 @@ die() {
 # ---------------------------------------------------------------------------
 
 [ -d "${CONTAINERIZATION_ROOT}" ] || die "containerization repo not found at ${CONTAINERIZATION_ROOT}"
-[ -d "${DD_CONTAINER_PLUGIN_ROOT}" ] || die "dd-container-network-plugin repo not found at ${DD_CONTAINER_PLUGIN_ROOT}"
+[ -d "${DD_SOURCE_ROOT}/${DD_CONTAINER_PLUGIN_PKG}" ] || die "dd-container-network-plugin not found at ${DD_SOURCE_ROOT}/${DD_CONTAINER_PLUGIN_PKG} — check DD_SOURCE_ROOT"
 [ -f "${CONTAINER_ROOT}/Makefile" ] || die "not in the container repo root"
 command -v container >/dev/null 2>&1 || die "container CLI not found on PATH — install an upstream release first"
-[ -x "${CARGO}" ] || die "cargo not found — install Rust via rustup or set CARGO="
+[ -x "${BZL}" ] || die "bzl wrapper not found — set BZL= to its location"
 
 # ---------------------------------------------------------------------------
 # Step 1: Build the custom kernel (runs inside a build container)
@@ -78,10 +81,18 @@ make -C "${CONTAINERIZATION_ROOT}/kernel" all
 # Step 2: Build the dd-container-network-plugin
 # ---------------------------------------------------------------------------
 
-log "Building dd-container-network-plugin..."
-RELEASE_VERSION="${RELEASE_VERSION}" "${CARGO}" build --release --manifest-path "${DD_CONTAINER_PLUGIN_ROOT}/Cargo.toml"
+log "Building dd-container-network-plugin (version ${RELEASE_VERSION})..."
+# --action_env forwards RELEASE_VERSION into the cargo_build_script action's
+# environment (cargo_build_script targets default to use_default_shell_env,
+# which includes --action_env), so build.rs picks it up without needing the
+# static build_script_env in BUILD.bazel to be edited.
+(cd "${DD_SOURCE_ROOT}" && \
+    "${BZL}" build \
+        --action_env="RELEASE_VERSION=${RELEASE_VERSION}" \
+        "//${DD_CONTAINER_PLUGIN_PKG}:dd-container-network-plugin" \
+        "//${DD_CONTAINER_PLUGIN_PKG}:dd-container-pf-helper")
 
-PLUGIN_BIN_DIR="${DD_CONTAINER_PLUGIN_ROOT}/target/release"
+PLUGIN_BIN_DIR="${DD_SOURCE_ROOT}/bazel-bin/${DD_CONTAINER_PLUGIN_PKG}"
 [ -f "${PLUGIN_BIN_DIR}/dd-container-network-plugin" ] || die "dd-container-network-plugin binary not found after build"
 [ -f "${PLUGIN_BIN_DIR}/dd-container-pf-helper" ] || die "dd-container-pf-helper binary not found after build"
 
@@ -148,7 +159,7 @@ PLUGIN_STAGING=$(mktemp -d)
 mkdir -p "${PLUGIN_STAGING}/bin"
 cp "${PLUGIN_BIN_DIR}/dd-container-network-plugin" "${PLUGIN_STAGING}/bin/"
 cp "${PLUGIN_BIN_DIR}/dd-container-pf-helper"      "${PLUGIN_STAGING}/bin/"
-cp "${DD_CONTAINER_PLUGIN_ROOT}/config.toml"        "${PLUGIN_STAGING}/"
+cp "${DD_SOURCE_ROOT}/${DD_CONTAINER_PLUGIN_PKG}/config.toml" "${PLUGIN_STAGING}/"
 tar czf "${OUTPUT_DIR}/dd-container-network-plugin.tar.gz" -C "${PLUGIN_STAGING}" .
 rm -rf "${PLUGIN_STAGING}"
 
