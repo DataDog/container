@@ -256,6 +256,45 @@ import Testing
         #expect(leaked.isEmpty, "walk() returned non-symlink URLs that physically resolve outside the context: \(leaked)")
     }
 
+    @Test func testWalkIncludesDirectoryContents() async throws {
+        let toolsDir = contextDir.appendingPathComponent("tools")
+        let nestedDir = toolsDir.appendingPathComponent("nested")
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try write("tool", to: toolsDir.appendingPathComponent("tool.sh"))
+        try write("nested", to: nestedDir.appendingPathComponent("nested.sh"))
+
+        let fssync = try BuildFSSync(contextDir)
+        let infos = try await walkJSON(fssync, followPaths: ["tools"])
+        let paths = infos.map(\.name)
+
+        #expect(paths.contains("tools/tool.sh"))
+        #expect(paths.contains("tools/nested/nested.sh"))
+    }
+
+    @Test func testWalkIncludesDirectoryContentsFromPrivateTmp() async throws {
+        let physicalContext = URL(fileURLWithPath: "/private/tmp")
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: physicalContext) }
+        let toolsDir = physicalContext.appendingPathComponent("tools")
+        let nestedDir = toolsDir.appendingPathComponent("nested")
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try write("tool", to: toolsDir.appendingPathComponent("tool.sh"))
+        try write("nested", to: nestedDir.appendingPathComponent("nested.sh"))
+
+        let globber = Globber(physicalContext)
+        try globber.match("tools")
+        let globberPaths = try globber.results.map { try $0.relativeChildPath(to: physicalContext) }
+        #expect(globberPaths.contains("tools/tool.sh"), "globber paths: \(globberPaths)")
+        #expect(globberPaths.contains("tools/nested/nested.sh"), "globber paths: \(globberPaths)")
+
+        let fssync = try BuildFSSync(physicalContext)
+        let infos = try await walkJSON(fssync, followPaths: ["tools"])
+        let paths = infos.map(\.name)
+
+        #expect(paths.contains("tools/tool.sh"))
+        #expect(paths.contains("tools/nested/nested.sh"))
+    }
+
     // MARK: - walk(): JSON/FileInfo metadata paths
     //
     // walk() has two response formats: a tar stream (the primary data path,
