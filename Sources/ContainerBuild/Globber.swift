@@ -44,9 +44,14 @@ public class Globber {
         if components.isEmpty {
             var dir = input.standardizedFileURL
 
-            while dir != self.input.standardizedFileURL {
+            // `deletingLastPathComponent()` can rewrite a path through a
+            // filesystem alias while walking toward the root (for example,
+            // `/private/tmp` becomes `/tmp`).  Stop as soon as that happens
+            // rather than inserting an ancestor that is outside the lexical
+            // build context.
+            while self.input.parentOf(dir) {
                 results.insert(dir)
-                guard dir.pathComponents.count > 1 else { break }
+                guard dir.absoluteURL.cleanPath != self.input.absoluteURL.cleanPath else { break }
                 dir.deleteLastPathComponent()
             }
             return self.childrenRecursive(of: input).forEach { results.insert($0) }
@@ -83,19 +88,22 @@ public class Globber {
     /// (same as a regular file) so pattern components after it never match —
     /// mirrors the containment check `BuildFSSync` applies before reading.
     ///
-    /// Children are named by their resolved (physical) path, not by `url`, so
-    /// that `walk(root:includePatterns:)`'s later filter — which is driven by
-    /// `Archiver.compress`'s own physical directory walk — reliably finds a
-    /// matching entry regardless of whether that walk itself follows `url`'s
-    /// symlink. `url` is separately inserted into `results` so the symlink
-    /// entry is still present in the tar for the builder to resolve the
-    /// original path against.
+    /// Reconstruct child URLs from `dir` rather than returning Foundation's
+    /// URLs directly.  Foundation can rewrite a path through a filesystem
+    /// alias (for example `/private/tmp` to `/tmp`), which would make a child
+    /// fail `BuildFSSync`'s lexical containment check against its context root.
+    /// `url` is separately inserted into `results` when it is a symlink so the
+    /// archive still contains the symlink entry for the builder to resolve.
     private func children(of url: URL) -> [URL] {
         // TODO: modifying object state and returning results is odd, rework
         guard let dir = self.resolvedDirectory(of: url) else { return [] }
         if url.isSymlink { self.results.insert(url) }
-        return (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))
-            ?? []
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil)
+        else {
+            return []
+        }
+        return children.map { dir.appendingPathComponent($0.lastPathComponent) }
     }
 
     /// Recursive form of ``children(of:)``, used once a full pattern (or `**`)
