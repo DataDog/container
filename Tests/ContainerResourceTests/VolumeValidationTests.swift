@@ -161,15 +161,15 @@ struct VolumeValidationTests {
         #expect(!VolumeStorage.isValidFormat("zfs"))
     }
 
-    @Test("Volume model uses format field correctly")
-    func testVolumeModelFormat() {
-        let ext4Vol = Volume(name: "test-ext4", format: "ext4", source: "/tmp/test.img")
+    @Test("Volume configuration uses format field correctly")
+    func testVolumeConfigurationFormat() {
+        let ext4Vol = VolumeConfiguration(name: "test-ext4", format: "ext4", source: "/tmp/test.img")
         #expect(ext4Vol.format == "ext4")
 
-        let btrfsVol = Volume(name: "test-btrfs", format: "btrfs", source: "/tmp/test.img")
+        let btrfsVol = VolumeConfiguration(name: "test-btrfs", format: "btrfs", source: "/tmp/test.img")
         #expect(btrfsVol.format == "btrfs")
 
-        let defaultVol = Volume(name: "test-default", source: "/tmp/test.img")
+        let defaultVol = VolumeConfiguration(name: "test-default", source: "/tmp/test.img")
         #expect(defaultVol.format == "ext4")
     }
 
