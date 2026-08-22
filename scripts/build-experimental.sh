@@ -75,7 +75,8 @@ command -v container >/dev/null 2>&1 || die "container CLI not found on PATH —
 
 log "Building custom kernel..."
 make -C "${CONTAINERIZATION_ROOT}/kernel" all
-[ -f "${CONTAINERIZATION_ROOT}/kernel/vmlinux" ] || die "kernel build did not produce vmlinux"
+KERNEL_PATH="${CONTAINERIZATION_ROOT}/bin/vmlinux-arm64"
+[ -f "${KERNEL_PATH}" ] || die "kernel build did not produce vmlinux-arm64"
 
 # ---------------------------------------------------------------------------
 # Step 2: Build the dd-container-network-plugin
@@ -149,7 +150,12 @@ rm -rf "${OUTPUT_DIR}"
 mkdir -p "${OUTPUT_DIR}"
 
 cp "${PKG_PATH}" "${OUTPUT_DIR}/container.pkg"
-tar czf "${OUTPUT_DIR}/vmlinux.tar.gz" -C "${CONTAINERIZATION_ROOT}/kernel" vmlinux
+# ACWS consumes a vmlinux file from the kernel archive. Containerization 0.40+
+# writes the arm64 kernel as bin/vmlinux-arm64, so normalize only the archive
+# member name while preserving the platform-specific build output.
+cp "${KERNEL_PATH}" "${OUTPUT_DIR}/vmlinux"
+tar czf "${OUTPUT_DIR}/vmlinux.tar.gz" -C "${OUTPUT_DIR}" vmlinux
+rm "${OUTPUT_DIR}/vmlinux"
 cp /tmp/vminit-experimental.tar "${OUTPUT_DIR}/vminit.tar"
 rm -f /tmp/vminit-experimental.tar
 
